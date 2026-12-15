@@ -3,6 +3,7 @@ from typing import Literal
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Response, status
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 import requests
 
@@ -16,6 +17,8 @@ app = FastAPI(title="API d'inventaire Docker/NetBox", version="1.0")
 DOCKER_API_URL = os.environ.get("DOCKER_API_URL", "http://127.0.0.1:2375")
 
 ImageAutorisee = Literal["nginx:alpine", "redis:alpine", "httpd:alpine"]
+
+remediations = 0
 
 
 class ConteneurACreer(BaseModel):
@@ -56,6 +59,33 @@ def _verifier_et_recuperer_gere(session: requests.Session, container_id: str) ->
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
+
+
+@app.get("/metrics", response_class=PlainTextResponse)
+def obtenir_metriques():
+    etats = {"running": 0, "exited": 0}
+    try:
+        with requests.Session() as session:
+            response = session.get(f"{DOCKER_API_URL}/containers/json?all=1", timeout=10)
+            response.raise_for_status()
+            for c in response.json():
+                labels = c.get("Labels") or c.get("Config", {}).get("Labels", {}) or {}
+                if labels.get("adminapi.managed") == "true":
+                    etat = (c.get("State") or "").lower()
+                    if etat:
+                        etats[etat] = etats.get(etat, 0) + 1
+    except requests.exceptions.RequestException as e:
+        raise HTTPException(status_code=502, detail=f"Erreur API Docker: {e}")
+
+    lignes = [
+        "# HELP adminapi_containers Nombre de conteneurs gérés, par état.",
+        "# TYPE adminapi_containers gauge",
+        *[f'adminapi_containers{{state="{etat}"}} {n}' for etat, n in sorted(etats.items())],
+        "# HELP adminapi_remediations_total Redémarrages déclenchés par une alerte.",
+        "# TYPE adminapi_remediations_total counter",
+        f"adminapi_remediations_total {remediations}",
+    ]
+    return "\n".join(lignes) + "\n"
 
 
 @app.get("/containers")
@@ -219,6 +249,7 @@ def recevoir_alerte_webhook(
     alerte: Alerte,
     _: None = Depends(exiger_secret_webhook),
 ):
+    global remediations
     try:
         with requests.Session() as session:
             data = _verifier_et_recuperer_gere(session, alerte.container)
@@ -236,6 +267,7 @@ def recevoir_alerte_webhook(
                 if start_resp.status_code not in (204, 304):
                     start_resp.raise_for_status()
 
+                remediations += 1
                 netbox_client.definir_statut_vm(detail["name"], "active")
                 data_apres = _verifier_et_recuperer_gere(session, container_id)
                 return _formater_detail_conteneur(data_apres)
