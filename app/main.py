@@ -18,6 +18,12 @@ DOCKER_API_URL = os.environ.get("DOCKER_API_URL", "http://127.0.0.1:2375")
 
 ImageAutorisee = Literal["nginx:alpine", "redis:alpine", "httpd:alpine"]
 
+ERREUR_401 = {401: {"description": "Jeton d'authentification absent ou invalide"}}
+ERREUR_403 = {403: {"description": "Jeton valide mais privilèges insuffisants"}}
+ERREUR_404 = {404: {"description": "Conteneur introuvable ou non géré par l'API"}}
+ERREUR_409 = {409: {"description": "Conflit avec l'état actuel du conteneur ou nom déjà utilisé"}}
+ERREUR_502 = {502: {"description": "Erreur de communication avec Docker ou NetBox"}}
+
 remediations = 0
 
 
@@ -56,12 +62,22 @@ def _verifier_et_recuperer_gere(session: requests.Session, container_id: str) ->
     return data
 
 
-@app.get("/health")
+@app.get(
+    "/health",
+    summary="Vérifie l'état de santé de l'API",
+    tags=["santé"],
+)
 def health_check():
     return {"status": "ok"}
 
 
-@app.get("/metrics", response_class=PlainTextResponse)
+@app.get(
+    "/metrics",
+    summary="Expose les métriques au format Prometheus",
+    tags=["observabilité"],
+    response_class=PlainTextResponse,
+    responses=ERREUR_502,
+)
 def obtenir_metriques():
     etats = {"running": 0, "exited": 0}
     try:
@@ -88,7 +104,12 @@ def obtenir_metriques():
     return "\n".join(lignes) + "\n"
 
 
-@app.get("/containers")
+@app.get(
+    "/containers",
+    summary="Liste les conteneurs gérés par l'API",
+    tags=["conteneurs"],
+    responses=ERREUR_401 | ERREUR_502,
+)
 def lister_containers_etiquetes(_: str = Depends(exiger_lecture)):
     with requests.Session() as session:
         try:
@@ -114,7 +135,12 @@ def lister_containers_etiquetes(_: str = Depends(exiger_lecture)):
             raise HTTPException(status_code=502, detail=f"Erreur API Docker: {e}")
 
 
-@app.get("/containers/{container_id}")
+@app.get(
+    "/containers/{container_id}",
+    summary="Récupère les détails d'un conteneur géré",
+    tags=["conteneurs"],
+    responses=ERREUR_401 | ERREUR_404 | ERREUR_502,
+)
 def obtenir_container_par_id(container_id: str, _: str = Depends(exiger_lecture)):
     with requests.Session() as session:
         try:
@@ -126,7 +152,13 @@ def obtenir_container_par_id(container_id: str, _: str = Depends(exiger_lecture)
             raise HTTPException(status_code=502, detail=f"Erreur API Docker: {e}")
 
 
-@app.post("/containers", status_code=status.HTTP_201_CREATED)
+@app.post(
+    "/containers",
+    summary="Crée et démarre un conteneur géré",
+    tags=["conteneurs"],
+    status_code=status.HTTP_201_CREATED,
+    responses=ERREUR_401 | ERREUR_403 | ERREUR_404 | ERREUR_409 | ERREUR_502,
+)
 def creer_container(demande: ConteneurACreer, _: str = Depends(exiger_admin)):
     corps = {
         "Image": demande.image,
@@ -167,7 +199,12 @@ def creer_container(demande: ConteneurACreer, _: str = Depends(exiger_admin)):
         raise HTTPException(status_code=502, detail=f"Erreur API Docker: {e}")
 
 
-@app.post("/containers/{container_id}/stop")
+@app.post(
+    "/containers/{container_id}/stop",
+    summary="Arrête un conteneur géré",
+    tags=["conteneurs"],
+    responses=ERREUR_401 | ERREUR_403 | ERREUR_404 | ERREUR_409 | ERREUR_502,
+)
 def arreter_container(container_id: str, _: str = Depends(exiger_admin)):
     try:
         with requests.Session() as session:
@@ -194,7 +231,12 @@ def arreter_container(container_id: str, _: str = Depends(exiger_admin)):
         raise HTTPException(status_code=502, detail=f"Erreur API Docker: {e}")
 
 
-@app.post("/containers/{container_id}/start")
+@app.post(
+    "/containers/{container_id}/start",
+    summary="Démarre un conteneur géré",
+    tags=["conteneurs"],
+    responses=ERREUR_401 | ERREUR_403 | ERREUR_404 | ERREUR_409 | ERREUR_502,
+)
 def demarrer_container(container_id: str, _: str = Depends(exiger_admin)):
     try:
         with requests.Session() as session:
@@ -220,7 +262,13 @@ def demarrer_container(container_id: str, _: str = Depends(exiger_admin)):
         raise HTTPException(status_code=502, detail=f"Erreur API Docker: {e}")
 
 
-@app.delete("/containers/{container_id}", status_code=status.HTTP_204_NO_CONTENT)
+@app.delete(
+    "/containers/{container_id}",
+    summary="Supprime un conteneur géré",
+    tags=["conteneurs"],
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=ERREUR_401 | ERREUR_403 | ERREUR_404 | ERREUR_502,
+)
 def supprimer_container(container_id: str, _: str = Depends(exiger_admin)):
     try:
         with requests.Session() as session:
@@ -244,7 +292,13 @@ def supprimer_container(container_id: str, _: str = Depends(exiger_admin)):
         raise HTTPException(status_code=502, detail=f"Erreur API Docker: {e}")
 
 
-@app.post("/webhooks/alerts", status_code=status.HTTP_202_ACCEPTED)
+@app.post(
+    "/webhooks/alerts",
+    summary="Reçoit une alerte et redémarre le conteneur ciblé si arrêté",
+    tags=["webhooks"],
+    status_code=status.HTTP_202_ACCEPTED,
+    responses=ERREUR_401 | ERREUR_403 | ERREUR_404 | ERREUR_409 | ERREUR_502,
+)
 def recevoir_alerte_webhook(
     alerte: Alerte,
     _: None = Depends(exiger_secret_webhook),
